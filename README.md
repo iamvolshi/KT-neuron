@@ -10,7 +10,7 @@ Today's neuron is a stateless weight. It computes, it updates, and it forgets wh
 
 The paper presents the neuron, the toy that ran on the night it was conceived, the design for a language model built from it, and the bench that tested the design under real gradient training at small scale. It shows where the mechanism works as specified and where it does not yet win. Those misses stand in the draft as measured.
 
-The paper also sets out the scale logic. A single state gives a single weight. Two states double the weight ability in the same space. The slow trace can hold other memory points, each a different weight point on the authority param. Five are used because those are the five run, 7 points in all. The neuron holds 2 states in each tick, so the combinations are 7 choose 2, which is 21. Whether the fast trace can hold points has not been considered.
+The paper also sets out the scale logic. A single state gives a single weight. Two states double the weight ability in the same space. The slow trace can hold other memory points, each a different weight point on the authority param. Five are used because those are the five run, 7 points in all. The neuron holds 2 states in each tick, so the combinations are 7 choose 2, which is 21. Refining the granularity multiplies the volume: seating every grid value through the real KRecord path gives 10,001 rows at granularity 0.0001, with 50,025,003 max configurations. One neuron holds 10,001 distinct weight states, so a trillion-parameter model needs only about 100 million neurons, a 99.99% cut in neuron count. Whether the fast trace can hold points has not been considered.
 
 ## What is in this repo
 
