@@ -2,11 +2,11 @@
 
 By Darren Hall.
 
-Today's neuron is a stateless weight. It computes, it updates, and it forgets what it was. The Knowledge Time Neuron, the KT neuron or KTN, holds two knowledge points of state inside itself: a fast trace, live and unrecorded, and a slow trace, the sealed append-only record of what it relied on. That state is recent memory of its previous state, not memory held indefinitely. The fast trace forgets; the slow trace is the record. The handoff between them, at their intersection, is the switch. That two-point mechanism is the novel claim.
+A weight in today's neural network is a number with no memory. It does not know what it believed, when it believed it, or what it relied on. The Knowledge Time Neuron changes that. Each neuron holds two points of state: a fast trace, live and unrecorded, that forgets; and a slow trace, the sealed append-only record of what it relied on, the what, when and why. Each neuron carries a KID, a 192-bit identifier assigned at birth, an authority value on what it holds, and a scar where it was injured. The handoff between them, at their intersection, is the switch. That two-point mechanism is the novel claim.
 
 ## The paper
 
-`ktn-paper-draft.md` (and `ktn-paper-draft.pdf`, 20 pages, 6 figures). Status: DRAFT. Not a publication. Not a post. First draft only, built from the author's own record.
+`ktn-paper-draft.md` (and `ktn-paper-draft.pdf`, 24 pages, 6 figures). Status: Preprint, published November 29, 2026. Zenodo v1.8, DOI 10.5281/zenodo.24665390, and alphaXiv v6, https://www.alphaxiv.org/abs/2611.knowledge-time-stateful-neuron. Built from the author's own record.
 
 The paper presents the neuron, the toy that ran on the night it was conceived, the design for a language model built from it, and the bench that tested the design under real gradient training at small scale. It shows where the mechanism works as specified and where it does not yet win. Those misses stand in the draft as measured.
 
@@ -35,3 +35,7 @@ From this directory:
 ## History
 
 Conceived October 23, 2026. The toy ran the same night. The bench and the side-by-side demo were built October 26. Held dark under a stealth order from October 23. Opened November 26, 2026, on the author's order, after Stanford open-sourced research on the same direction (HumanLM).
+
+## License
+
+AGPLv3, see LICENSE. Anyone who uses it must say it is Darren Hall's idea, disclose, and share their source too, even over a network.
