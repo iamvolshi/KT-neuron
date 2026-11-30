@@ -345,7 +345,6 @@ The neuron layer was built October 26, 2026, as a package, `kt_neuron`, with kid
 
 Posture note: this material was held dark from October 23, 2026, under the author's stealth order. This paper was written November 26, 2026, on the author's order to open the dark box, paper first, then demo, then publish, then post.
 
-
 Revision v1.1, November 26, 2026: section 5.8 now carries the measured scar-volume results, the law in the author's words, and the float64 ceiling; section 5 adds the primal-architecture touch; section 9 adds the self-improvement and verification-layer touches; section 10 adds gap 12, the verifier's hardcoded grid. Nothing else in the paper changed.
 
 Revision v1.2, November 26, 2026: section 6.7 adds the auditor walk, quarantine as null, with the E2 trace. Nothing else in the paper changed.

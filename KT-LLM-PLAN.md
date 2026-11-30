@@ -244,7 +244,7 @@ readings of it.
 
 Stealth (Darren, 2026-10-23 21:04 ET). This plan, the toy, and the
 phenomenon talk stay in the dark: no publication draft, no posts, no
-applications copy. 
+applications copy.
 
 ## 11. Demo requirement (Darren, 2026-10-26)
 

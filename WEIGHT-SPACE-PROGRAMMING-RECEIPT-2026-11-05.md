@@ -66,6 +66,7 @@ so the record is sitting there if the self-healing machine ever needs defending.
 | Date | Event |
 |---|---|
 | 2026-10-04 | KATIE named; self-healing machine doctrine |
+| 2026-10-23 | KT neuron toy built |
 | 2026-10-24 | Hash-seal witness email to Bret |
 | 2026-11-02 | MIT CSAIL weight-space programming blog published |
 | 2026-11-03 | Takehi's X post (1M views); Honnibal criticism |
@@ -95,6 +96,8 @@ so the record is sitting there if the self-healing machine ever needs defending.
 - No public theft accusation has been made, and none should be made on this record: a public
   claim would force disclosure of the KT neuron mechanism (breaking the 2026-10-23 stealth
   order) and would not land, because their published work contains no K-record.
-- This paper helps Darren's position: MIT independently published the same direction after his K-time work was timestamped on Zenodo. "MIT published the same direction after my work was timestamped" is the line, if the self-healing machine ever needs defending.
+- This paper helps Darren's position: MIT independently published the same direction after
+  his K-time work was timestamped on Zenodo. "MIT published the same direction after my work
+  was timestamped" is the line, if the self-healing machine ever needs defending.
 - Keep this note with the KTN seal. If the work ever comes out of stealth, this is one of
   the receipts.
