@@ -6,7 +6,7 @@ A weight in today's neural network is a number with no memory. It does not know 
 
 ## The paper
 
-`ktn-paper-draft.md` (and `ktn-paper-draft.pdf`, 24 pages, 6 figures). Status: Preprint, published November 29, 2026. Zenodo v1.8, DOI 10.5281/zenodo.24665390, and alphaXiv v6, https://www.alphaxiv.org/abs/2611.knowledge-time-stateful-neuron. Built from the author's own record.
+`ktn-paper-draft.md` (and `ktn-paper-draft.pdf`, 24 pages, 6 figures). Status: Preprint, published November 29, 2026. Zenodo v1.9, DOI 10.5281/zenodo.24568539 (the concept DOI, always resolves to the latest version), and alphaXiv v7, https://www.alphaxiv.org/abs/2611.knowledge-time-stateful-neuron. Built from the author's own record.
 
 The paper presents the neuron, the toy that ran on the night it was conceived, the design for a language model built from it, and the bench that tested the design under real gradient training at small scale. It shows where the mechanism works as specified and where it does not yet win. Those misses stand in the draft as measured.
 
@@ -26,11 +26,19 @@ The paper also sets out the scale logic. A single state gives a single weight. T
 - `ktn-figures/` — the paper's six figures (dark panels, gold lettering) and the script that built them from the bench results.
 - `build_ktn_pdf.py` — builds the paper PDF from the draft.
 
-## Run the tests
+## Reproduce the numbers
 
-From this directory:
+Clone the repo and run the toy:
+
+    python3 kt_neuron.py
+
+Every run prints the same three probes. After teaching, input (1, 1) answers 0.886 at signal authority 0.9. After injury, 0.101. After restoration, 0.995, with signal authority at 0.6, not 0.9. Behavior recovers before authority does. The record then verifies clean: 72 rows, chain sealed, intervals contiguous. The tamper test alters one sealed row in a copy and the verification names it.
+
+Run the full test suite:
 
     python3 -m unittest discover -s tests -v
+
+157 test methods, all passing. If you ran it, open an issue with your output. Independent runs are the point of the open repo.
 
 ## Independent reproductions
 
