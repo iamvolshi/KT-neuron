@@ -32,6 +32,10 @@ From this directory:
 
     python3 -m unittest discover -s tests -v
 
+## Independent reproductions
+
+Two people have run this independently and got the same numbers. Bret Gorden ran the demo and reproduced the toy. Neeraj Mishra ran it on Nov 27 and reproduced it too. The repo is open so anyone can do the same.
+
 ## History
 
 Conceived October 23, 2026. The toy ran the same night. The bench and the side-by-side demo were built October 26. Held dark under a stealth order from October 23. Opened November 26, 2026, on the author's order, after Stanford open-sourced research on the same direction (HumanLM).
