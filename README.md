@@ -34,6 +34,8 @@ Clone the repo and run the toy:
 
 Every run prints the same three probes. After teaching, input (1, 1) answers 0.886 at signal authority 0.9. After injury, 0.101. After restoration, 0.995, with signal authority at 0.6, not 0.9. Behavior recovers before authority does. The record then verifies clean: 72 rows, chain sealed, intervals contiguous. The tamper test alters one sealed row in a copy and the verification names it.
 
+One thing readers trip on: a source seats once per authority level. Repetition from the same source at the same authority reaffirms; it does not move the weights again. Teaching a compound fact like OR therefore takes several sources, and the (0, 0) probe sitting at 0.562 is the gate working as designed, not the toy failing to learn.
+
 Run the full test suite:
 
     python3 -m unittest discover -s tests -v
