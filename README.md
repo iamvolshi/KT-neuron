@@ -46,6 +46,8 @@ Run the full test suite:
 
 Two people have run this independently and got the same numbers. Bret Gorden ran the demo and reproduced the toy. Neeraj Mishra ran it on Nov 27 and reproduced it too. The repo is open so anyone can do the same.
 
+The record has also been attacked on purpose. Three rounds of adversarial break tests (Dec 1-2, 2026) tried to forge history, rewrite standing beliefs to match tampered weights, append forged beliefs past the anchor, and flip live weights back to poisoned states without a record write. Every attack that landed is reproduced as a test in `tests/test_break_fixes.py` and closed in the commit history (`de38ea2`, `ef90c65`, `b4cc4a5`). The attacks that remain open are named in that file too: they are authority-model design questions (who may write, at what authority), not holes in the chain.
+
 ## History
 
 Conceived October 23, 2026. The toy ran the same night. The bench and the side-by-side demo were built October 26. Held dark under a stealth order from October 23. Opened November 26, 2026, on the author's order, after Stanford open-sourced research on the same direction (HumanLM).
