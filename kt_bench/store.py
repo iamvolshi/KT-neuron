@@ -2,7 +2,9 @@
 
 The record store is the bench-level registry over the per-row K-records
 that live on the KTLinear layers: it maps (layer name, row) to
-(KID, KRecord) and can verify every chain at once.
+(KID, KRecord) and can verify every chain at once -- including that
+each live row still hashes to the value its standing record holds, so
+a live weight changed with no record write cannot pass silently.
 
 The snapshot store holds the plan's §5 discipline: at each
 consolidation a snapshot stores the full tensor state (an ordinary
@@ -23,8 +25,10 @@ class RecordStore:
 
     def __init__(self):
         self.entries = []  # (layer_name, row, kid, KRecord)
+        self.layers = {}   # layer_name -> KTLinear (for live checks)
 
     def register_layer(self, layer_name, kt_linear):
+        self.layers[layer_name] = kt_linear
         for i, (kid, rec) in enumerate(zip(kt_linear.kids, kt_linear.records)):
             self.entries.append((layer_name, i, kid, rec))
 
@@ -37,10 +41,31 @@ class RecordStore:
         return [len(rec.rows) for *_key, rec in self.entries]
 
     def verify_all(self):
-        """Verify every chain. Returns a list of (layer, row, result)."""
+        """Verify every chain AND that live rows match their records.
+
+        Returns a list of (layer, row, result). A row passes only if
+        its chain verifies and its live tensor hash equals the hash
+        held in its standing "row" belief -- so a live weight changed
+        with no record write fails here instead of passing silently.
+
+        Semantics, stated plainly: this certifies live == sealed.
+        Between consolidations the fast trace legitimately drifts, and
+        after a flip the live tensors deliberately run an older sealed
+        interval; both report as live mismatches until the next
+        consolidation re-seats. Call it at consolidation boundaries
+        for a clean bill, or read the mismatch as "unsealed drift".
+        """
         out = []
         for layer_name, row, _kid, rec in self.entries:
-            out.append((layer_name, row, rec.verify()))
+            result = rec.verify()
+            if result.startswith("OK"):
+                standing = rec.standing("row")
+                live = self.layers[layer_name].row_hashes()[row]
+                if standing is None or standing["value"] != live:
+                    result = (f"FAIL: layer {layer_name} row {row} -- live row "
+                              f"hash differs from standing record "
+                              f"(live weight changed with no record write)")
+            out.append((layer_name, row, result))
         return out
 
     def all_ok(self):

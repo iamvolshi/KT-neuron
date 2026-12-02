@@ -3,7 +3,8 @@
 KT-NEURON — one neuron wearing the KATIE discipline. A toy, honestly labeled:
 the record rules are the real ones (KID at birth, authority on the 0.1 grid,
 [k_start, k_end) belief intervals, close-is-the-only-mutation, SHA-256 chain
-with k_end excluded and covered by contiguity). The learning rule and the scar
+with k_end bound by a close seal stamped at closing, and an external anchor
+that pins head hash + row count against truncation and full-chain rewrites). The learning rule and the scar
 curve are the toy's simple renderings — the scar honors the v1.8 landmarks
 (peaks at DECAY 0.75, zero below 0.30); the true closed form lives in the
 v1.8 proof packet, not here.
@@ -46,6 +47,13 @@ class KRecord:
         blob = json.dumps(body, sort_keys=True).encode()
         return hashlib.sha256(blob).hexdigest()
 
+    def _close_seal(self, row: dict) -> str:
+        """Seal a row's closing: binds k_end to the row's birth hash."""
+        body = {"hash": row["hash"], "k_end": row["k_end"],
+                "kid": row["kid"], "seq": row["seq"]}
+        blob = json.dumps(body, sort_keys=True).encode()
+        return hashlib.sha256(blob).hexdigest()
+
     def open_belief(self, field, value, authority, source):
         row = {"seq": self.seq, "kid": self.kid, "field": field, "value": value,
                "authority": q10(authority), "source": source,
@@ -62,6 +70,7 @@ class KRecord:
         row["k_end"] = self.k   # the interval ends AT this k; the successor
                                 # opens at the same k (contiguity), and the
                                 # open is the event that advances k.
+        row["close_seal"] = self._close_seal(row)
 
     def standing(self, field):
         """The currently-open belief for a field, or None."""
@@ -87,8 +96,18 @@ class KRecord:
         seated = q10(authority - authority_dock)
         return ("seated", self.open_belief(field, value, seated, source))
 
-    def verify(self):
-        """Walk the chain: hashes, linkage, grid, interval contiguity."""
+    def anchor(self):
+        """External anchor: head hash + row count + kid, held outside
+        the record so verify(anchor=...) catches truncation and
+        full-chain rewrites the chain alone cannot."""
+        return {"head_hash": self.rows[-1]["hash"] if self.rows else "GENESIS",
+                "row_count": len(self.rows),
+                "kid": self.kid}
+
+    def verify(self, anchor=None):
+        """Walk the chain: hashes, linkage, grid, interval contiguity,
+        close seals. Pass an anchor from anchor() to also pin the
+        head hash and row count."""
         prev = "GENESIS"
         last_close = {}
         for row in self.rows:
@@ -104,8 +123,22 @@ class KRecord:
             if row["k_end"] is not None:
                 if row["k_end"] <= row["k_start"]:
                     return f"FAIL: row seq={row['seq']} — empty interval"
+                seal = row.get("close_seal")
+                if not seal:
+                    return f"FAIL: row seq={row['seq']} field={f} — closed row missing its close seal"
+                if seal != self._close_seal(row):
+                    return f"FAIL: row seq={row['seq']} field={f} — close seal mismatch (k_end forged or altered)"
                 last_close[f] = row["k_end"]
+            elif row.get("close_seal"):
+                return f"FAIL: row seq={row['seq']} field={f} — open row carries a close seal (history reopened)"
             prev = row["hash"]
+        if anchor is not None:
+            if anchor.get("kid") != self.kid:
+                return f"FAIL: anchor kid {anchor.get('kid')!r} does not match record kid {self.kid!r}"
+            if anchor.get("row_count") != len(self.rows):
+                return f"FAIL: row count {len(self.rows)} differs from anchor {anchor.get('row_count')} (rows added or deleted)"
+            if anchor.get("head_hash") != prev:
+                return "FAIL: head hash differs from anchor (chain rewritten or tail altered)"
         return f"OK: {len(self.rows)} rows, chain sealed, intervals contiguous, k now {self.k}"
 
 
