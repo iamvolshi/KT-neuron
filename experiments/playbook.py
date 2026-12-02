@@ -37,6 +37,11 @@ class Bench:
         self.snapshots = {}       # key -> {layer_name: (W copy, b copy)}
         self.ledger = []          # per-consolidation: {k, source, pool, statuses}
         self.transfer_ledger = []  # per-transfer: {sender_kid, receiver_kid, sources}
+        self.flip_ledger = []     # per-restore: {key, k, hashes, intervals}
+        self.repair_ledger = []   # per-reseat: {k, source, rows, statuses}
+        self.anchors = {}         # (layer_name, row) -> anchor, held
+                                  # outside the records they pin
+        self._take_anchors()      # pin the birth state from the start
 
     def consolidate(self, pool, source, dock_map=None):
         """Seat every row's current values under the gate.
@@ -60,7 +65,52 @@ class Bench:
         self.snapshots[self.k] = self._snapshot_state()
         self.ledger.append({"k": self.k, "source": source, "pool": pool,
                             "statuses": dict(counts)})
+        self._take_anchors()  # every consolidation anchors what it seated
         return self.k, counts
+
+    def reseat_rows(self, rows, pool, source, dock=0.0):
+        """Re-seat named rows under the gate: a repair event.
+
+        Repair reseats are record writes, so they run through the
+        Bench like every other event: each named row's current
+        values seat through its own record (claim from the pool,
+        docked), gains reset to standing authority, the event goes
+        on the repair ledger, and the touched records re-anchor.
+        A direct rec.replace around the Bench is an unledgered
+        write and verify_all fails it. Returns {(name, row): status}.
+        """
+        claim = seat_authority(pool)
+        layers = dict(self.layers)
+        statuses = {}
+        for name, row in rows:
+            layer = layers[name]
+            rec = layer.records[row]
+            status, _r = rec.replace(
+                "row", row_hash(layer.W[row], layer.b[row]),
+                claim, source, authority_dock=dock)
+            layer.gain[row] = rec.standing("row")["authority"]
+            statuses[(name, row)] = status
+        self.repair_ledger.append({"k": self.k, "source": source,
+                                   "rows": list(rows),
+                                   "statuses": dict(statuses)})
+        for name, row in rows:
+            self.anchors[(name, row)] = layers[name].records[row].anchor()
+        return statuses
+
+    def _take_anchors(self):
+        """Pin every record's current state outside the records.
+
+        verify_all checks each chain against its stored anchor, so
+        a rewrite that re-hashes consistently -- including one that
+        rewrites the standing row to match a tampered live weight --
+        fails against the pinned state. Rows appended after the
+        last anchor must trace to a ledger event (a transfer);
+        consolidation writes are always anchored by the
+        consolidation that made them.
+        """
+        for name, layer in self.layers:
+            for i, rec in enumerate(layer.records):
+                self.anchors[(name, i)] = rec.anchor()
 
     def _snapshot_state(self):
         """Full model state (see take_snapshot)."""
@@ -99,6 +149,25 @@ class Bench:
             b.ln2.b[:] = b2
         self.model.ln_f.w[:] = snap["_ln_f"][0]
         self.model.ln_f.b[:] = snap["_ln_f"][1]
+        # A flip is an event, and events go on the ledger: record
+        # which snapshot was restored, at what bench k, and the
+        # sealed interval each row's restored hash belongs to.
+        # verify_all accepts a non-standing live hash only when a
+        # flip-ledger entry names it, so setting live weights back
+        # to a sealed state by direct tensor write -- a silent flip
+        # back to poison -- fails instead of passing on the hash
+        # merely existing in some interval.
+        hashes = {}
+        intervals = {}
+        for name, layer in self.layers:
+            for i, rec in enumerate(layer.records):
+                h = row_hash(layer.W[i], layer.b[i])
+                hashes[(name, i)] = h
+                intervals[(name, i)] = next(
+                    (r["seq"] for r in rec.rows
+                     if r["field"] == "row" and r["value"] == h), None)
+        self.flip_ledger.append({"key": key, "k": self.k,
+                                 "hashes": hashes, "intervals": intervals})
 
     def reset_gains_to_standing(self):
         for _name, layer in self.layers:
@@ -106,26 +175,81 @@ class Bench:
                 layer.gain[i] = rec.standing("row")["authority"]
 
     def verify_all(self):
-        """Chain integrity AND live-state legitimacy for every row.
+        """Chain integrity, provenance, AND live-state legitimacy.
 
-        A row passes only if its chain verifies and its live tensor
-        hash matches one of the values sealed in its record's "row"
-        intervals. Standing is not required: a flip legitimately runs
-        an older sealed interval. But a live hash that appears in NO
-        sealed interval is a weight changed with no record write,
-        and it fails here instead of passing on chain consistency.
+        A row passes only if:
+        - its chain verifies against the Bench's stored anchor, so
+          a consistent rewrite of the standing row fails;
+        - every row appended after the last anchor traces to a
+          ledger event (a recorded transfer). Consolidation writes
+          are anchored by the consolidation that made them, so an
+          appended row claiming a consolidation source -- or any
+          other unledgered source -- was written by no event this
+          Bench ran;
+        - its standing belief's source is a ledger source, a
+          recorded transfer, or birth;
+        - its live tensor hash equals the standing value, or equals
+          a hash a flip-ledger entry recorded for it (a flip is an
+          event: restore_snapshot writes the ledger). A live hash
+          matching an older sealed interval with NO flip recorded
+          is a silent flip back to a sealed state and fails; a
+          live hash in no sealed interval is a weight changed with
+          no record write and fails.
         """
         bad = []
+        ledger_sources = {e["source"] for e in self.ledger}
+        flipped = {}
+        for entry in self.flip_ledger:
+            flipped.update(entry["hashes"])
         for name, layer in self.layers:
             for i, rec in enumerate(layer.records):
-                r = rec.verify()
+                anchor = self.anchors.get((name, i))
+                r = rec.verify(anchor=anchor)
                 if not r.startswith("OK"):
                     bad.append((name, i, r))
                     continue
+                covered = anchor["row_count"] if anchor else 0
+                forged = None
+                for row in rec.rows[covered:]:
+                    if row["source"] == "transfer:sender" and any(
+                            t["layer"] == name and t["row"] == i
+                            and t["receiver_kid"] == rec.kid
+                            for t in self.transfer_ledger):
+                        continue
+                    if any(e["source"] == row["source"]
+                           and (name, i) in e["rows"]
+                           for e in self.repair_ledger):
+                        continue
+                    forged = (f"FAIL: row seq={row['seq']} appended outside "
+                              f"a consolidation with no ledger event "
+                              f"(source={row['source']!r})")
+                    break
+                if forged:
+                    bad.append((name, i, forged))
+                    continue
+                standing = rec.standing("row")
+                repair_sources = {e["source"] for e in self.repair_ledger}
+                if standing is None or standing["source"] not in (
+                        ledger_sources | repair_sources
+                        | {"transfer:sender", "birth"}):
+                    bad.append((name, i,
+                                "FAIL: standing belief source "
+                                f"{None if standing is None else standing['source']!r} "
+                                "is no ledger source, transfer, or birth"))
+                    continue
                 live = row_hash(layer.W[i], layer.b[i])
+                if live == standing["value"]:
+                    continue
                 sealed = {row["value"] for row in rec.rows
                           if row["field"] == "row"}
-                if live not in sealed:
+                if live in sealed and flipped.get((name, i)) == live:
+                    continue  # a recorded flip to a sealed interval
+                if live in sealed:
+                    bad.append((name, i,
+                                "FAIL: live row hash matches a sealed "
+                                "interval but no flip was recorded "
+                                "(silent flip back to a sealed state)"))
+                else:
                     bad.append((name, i,
                                 "FAIL: live row hash matches no sealed "
                                 "interval (live weight changed with no "

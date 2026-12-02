@@ -61,7 +61,7 @@ class Consolidator:
                 layer.gain[i] = row["authority"]
         self.k += 1
         self.snapshots.take(self.k, self.layers)
-        self.records.take_anchors()
+        self.records.take_anchors(epoch=self.k)
         return self.k
 
     def verify_all(self):

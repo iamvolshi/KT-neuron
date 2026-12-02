@@ -124,13 +124,21 @@ class KRecord:
         - rows open at anchor time may close afterward (closing is
           the record's one legitimate mutation, and the seal chain
           binds it), and rows appended after the anchor are allowed.
+        - standing pins the open row of every field (seq, authority,
+          source), so verify(anchor) can name the fields whose
+          standing belief changed after the anchor. An anchor
+          certifies a prefix, never the future: rows past the
+          covered prefix are reported as outside its coverage, not
+          silently blessed.
         """
         return {"head_hash": self.rows[-1]["hash"] if self.rows else "GENESIS",
                 "row_count": len(self.rows),
                 "kid": self.kid,
                 "birth_hash": self._birth_hash(self.rows),
                 "closed": {str(r["seq"]): [r["k_end"], r.get("close_seal") or ""]
-                           for r in self.rows if r["k_end"] is not None}}
+                           for r in self.rows if r["k_end"] is not None},
+                "standing": {r["field"]: [r["seq"], r["authority"], r["source"]]
+                             for r in self.rows if r["k_end"] is None}}
 
     def verify(self, anchor=None):
         """Walk the chain: hashes, linkage, grid, interval contiguity,
@@ -138,6 +146,7 @@ class KRecord:
         head hash and row count."""
         prev = "GENESIS"
         last_close = {}
+        open_fields = set()  # fields whose standing row has been seen
         # Seal chain, checked in knowledge-time order: a row's
         # prev_seal must be the seal of the last close that happened
         # before it opened -- the closed row with the largest
@@ -163,6 +172,10 @@ class KRecord:
             if abs(row["authority"] * 10 - round(row["authority"] * 10)) > 1e-9:
                 return f"FAIL: row seq={row['seq']} — authority off the 0.1 grid"
             f = row["field"]
+            if f in open_fields:
+                return f"FAIL: row seq={row['seq']} field={f} — follows an open row for the same field (two standing beliefs; honest writes close the predecessor first)"
+            if row["k_end"] is None:
+                open_fields.add(f)
             if f in last_close and row["k_start"] != last_close[f]:
                 return f"FAIL: row seq={row['seq']} field={f} — interval gap (opened at k={row['k_start']}, predecessor closed at k={last_close[f]})"
             if row["k_end"] is not None:
@@ -194,6 +207,28 @@ class KRecord:
                     return f"FAIL: anchored closed row seq={seq_s} is missing"
                 if row["k_end"] != k_end or (row.get("close_seal") or "") != seal:
                     return f"FAIL: anchored closed row seq={seq_s} was reopened or re-sealed"
+            suffix = len(self.rows) - covered
+            if suffix > 0:
+                # The anchor certifies the covered prefix only. Rows
+                # past it are legal growth, but they are NOT covered
+                # by this anchor, and the OK line must say so: a
+                # forged append that closes standing rows and opens
+                # new ones at self-declared authority chains cleanly,
+                # so silence here would bless it. Naming the fields
+                # whose standing belief moved makes the append
+                # visible to whoever holds the anchor. (Stopping a
+                # self-declared 1.0 outright is the authority
+                # registry's job, not the anchor's.)
+                changed = []
+                for field, (seq0, _auth, _src) in (anchor.get("standing") or {}).items():
+                    cur = self.standing(field)
+                    if cur is None or cur["seq"] != seq0:
+                        changed.append(field)
+                note = f"; {suffix} row(s) appended after anchor (outside anchor coverage)"
+                if changed:
+                    note += f"; standing changed after anchor: {', '.join(sorted(changed))}"
+                return (f"OK: {len(self.rows)} rows, chain sealed, intervals "
+                        f"contiguous, k now {self.k}{note}")
         return f"OK: {len(self.rows)} rows, chain sealed, intervals contiguous, k now {self.k}"
 
 

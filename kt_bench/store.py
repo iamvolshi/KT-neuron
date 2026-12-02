@@ -17,7 +17,11 @@ Both stores are cold beside the tensors. Nothing here runs on the
 forward path.
 """
 
+import re
+
 import numpy as np
+
+_CONSOLIDATION_SOURCE = re.compile(r"^consolidation:(\d+)$")
 
 
 class RecordStore:
@@ -29,6 +33,9 @@ class RecordStore:
         self.anchors = {}  # (layer_name, row) -> anchor dict, taken at
                            # consolidation boundaries and held here,
                            # outside the records they pin
+        self.anchor_epoch = 0  # consolidations anchored so far; a row
+                               # claiming consolidation:N is honest
+                               # only for N below this count
 
     def register_layer(self, layer_name, kt_linear):
         self.layers[layer_name] = kt_linear
@@ -43,7 +50,7 @@ class RecordStore:
         """Sealed + open rows per record, in registration order."""
         return [len(rec.rows) for *_key, rec in self.entries]
 
-    def take_anchors(self):
+    def take_anchors(self, epoch=None):
         """Pin every record's current state in the store's anchor book.
 
         Called at consolidation boundaries. verify_all then checks
@@ -52,7 +59,16 @@ class RecordStore:
         standing row's value to match a tampered live weight -- fails
         against the state pinned here instead of passing on internal
         consistency alone.
+
+        epoch: the consolidation count this anchoring completes
+        (the Consolidator's k after incrementing). Rows claiming
+        consolidation:N provenance are honest only for N below the
+        anchored epoch, and only inside the anchored prefix: every
+        real consolidation anchors the rows it seats, so a
+        consolidation-sourced row past the prefix was written by
+        nobody's consolidation.
         """
+        self.anchor_epoch = (self.anchor_epoch + 1) if epoch is None else epoch
         for layer_name, row, _kid, rec in self.entries:
             self.anchors[(layer_name, row)] = rec.anchor()
 
@@ -73,7 +89,10 @@ class RecordStore:
         """
         out = []
         for layer_name, row, _kid, rec in self.entries:
-            result = rec.verify(anchor=self.anchors.get((layer_name, row)))
+            anchor = self.anchors.get((layer_name, row))
+            result = rec.verify(anchor=anchor)
+            if result.startswith("OK"):
+                result = self._provenance_check(layer_name, row, rec, anchor)
             if result.startswith("OK"):
                 standing = rec.standing("row")
                 live = self.layers[layer_name].row_hashes()[row]
@@ -83,6 +102,36 @@ class RecordStore:
                               f"(live weight changed with no record write)")
             out.append((layer_name, row, result))
         return out
+
+    def _provenance_check(self, layer_name, row, rec, anchor):
+        """Consolidation provenance cannot be forged by appending.
+
+        A row whose source claims consolidation:N must have been
+        seated by consolidation N, which anchored it: N below the
+        anchored epoch, and the row inside the anchored prefix.
+        Appending a forged "consolidation:99" belief over a tampered
+        live weight fails both tests. Repair reseats between
+        consolidations carry their own sources and pass; telling a
+        repair source from a forged teacher name is authentication,
+        which belongs to the authority registry, not this store.
+        """
+        covered = anchor["row_count"] if anchor else 0
+        for r in rec.rows:
+            m = _CONSOLIDATION_SOURCE.match(r["source"])
+            if m and int(m.group(1)) >= self.anchor_epoch:
+                return (f"FAIL: layer {layer_name} row {row} -- row "
+                        f"seq={r['seq']} claims consolidation:{m.group(1)} "
+                        f"but only {self.anchor_epoch} consolidation(s) "
+                        f"have been anchored")
+            if anchor and r["seq"] >= covered and m:
+                return (f"FAIL: layer {layer_name} row {row} -- row "
+                        f"seq={r['seq']} claims consolidation:{m.group(1)} "
+                        f"appended after the last anchor (no consolidation "
+                        f"anchored it)")
+            if anchor and r["seq"] >= covered and r["source"] == "birth":
+                return (f"FAIL: layer {layer_name} row {row} -- birth row "
+                        f"seq={r['seq']} appended after the last anchor")
+        return "OK"
 
     def all_ok(self):
         return all(result.startswith("OK") for *_key, result in self.verify_all())

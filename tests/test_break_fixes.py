@@ -37,6 +37,26 @@ TestRerunAttacks reproduces them:
    a value sealed in one of its record's intervals; flips to older
    sealed intervals still pass.
 
+ClaudeAI's Dec 2 third swing then aimed four append/flip attacks at
+those fixes; TestThirdSwingAttacks reproduces them:
+
+7. Append forgery: rows appended after an anchor were silently
+   blessed by verify(anchor). Fix: the anchor pins standing
+   beliefs; verify(anchor) reports uncovered appends and standing
+   changes. Two open rows for one field now fail outright.
+8. Forged consolidation provenance (kt_bench): a "consolidation:99"
+   belief over a tampered weight passed all_ok. Fix: the store
+   tracks anchored epochs; consolidation-sourced rows must sit in
+   the anchored prefix at an epoch that exists.
+9. Silent flip back to poison (playbook Bench): live weights set
+   back to a poisoned sealed state passed because the hash existed
+   in some interval. Fix: flips are ledger events; verify_all
+   accepts a non-standing live hash only when a flip-ledger entry
+   names it.
+10. The playbook Bench kept no anchors. Fix: anchors at birth and
+    every consolidation, provenance checked against the ledgers,
+    chains verified against the anchors.
+
 Run from ~/workspace/kt-neuron-repo:
     python3 -m unittest discover -s tests -v
 """
@@ -323,33 +343,220 @@ class TestRerunAttacks(unittest.TestCase):
 
     def test_playbook_bench_flip_to_sealed_interval_passes(self):
         from experiments.playbook import Bench
-        from kt_bench.linear import row_hash
 
         class StubModel:
             def __init__(self, layer):
                 self._layer = layer
+
+                def _zeros(n):
+                    return np.zeros((1, n))
+
+                self.tok_emb = _zeros(4)
+                self.pos_emb = _zeros(4)
+                self.blocks = []
+                self.ln_f = type("LN", (), {"w": np.ones(4),
+                                            "b": np.zeros(4)})()
 
             def kt_linears(self):
                 return [("fc", self._layer)]
 
         layer = KTLinear(6, 4, np.random.default_rng(7))
         bench = Bench(StubModel(layer))
-        birth_W = layer.W.copy()
-        birth_b = layer.b.copy()
-        # Seat a new state on the record (a consolidation in miniature).
+        bench.take_snapshot("birth")
+        # Seat a new state through a real consolidation.
+        layer.W[0, 0] += 1.0
+        bench.consolidate({}, "consolidation:t")
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        # Flip back to the birth state through restore_snapshot: a
+        # flip is an event, restore writes the flip ledger, and the
+        # recorded flip to an older sealed interval passes.
+        bench.restore_snapshot("birth")
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        self.assertEqual(len(bench.flip_ledger), 1)
+
+
+class TestThirdSwingAttacks(unittest.TestCase):
+    """ClaudeAI's Dec 2 third swing, aimed at the rerun fixes.
+
+    The rerun fixes held (179 tests, pre-registered predictions).
+    Four append/flip attacks still landed:
+
+    1. Append, not rewrite: an anchor allows rows added after it,
+       so closing standing rows and opening forged ones at
+       self-declared 1.0 under a trusted name passed
+       verify(anchor) silently. Fix: the anchor pins standing
+       beliefs and verify(anchor) reports rows past its coverage
+       and the fields whose standing changed. Stopping a
+       self-declared 1.0 outright is the authority registry (a
+       design call, still open); the anchor now surfaces the
+       append instead of blessing it, and the bench/store layers
+       block unledgered appends outright (attacks 2 and 4).
+    2. kt_bench: tamper a live weight, append a forged "row"
+       belief named consolidation:99 matching the tampered hash --
+       all_ok stayed True. Fix: the store tracks anchored
+       consolidation epochs; a consolidation-sourced row must sit
+       inside the anchored prefix at an epoch that exists.
+    3. Silent flip back to poison (playbook Bench): after a
+       repaired consolidation, setting live weights back to the
+       poisoned sealed state passed verify_all because the hash
+       existed in some interval. Fix: flips are events --
+       restore_snapshot writes a flip ledger, and verify_all
+       accepts a non-standing live hash only when a flip-ledger
+       entry names it.
+    4. The playbook Bench kept no anchors, so live edit +
+       rewritten standing row + rehash passed there. Fix: the
+       Bench anchors at birth and at every consolidation, checks
+       provenance against its ledgers, and verifies against the
+       anchors.
+    """
+
+    def _bench(self):
+        from experiments.playbook import Bench
+
+        class StubModel:
+            def __init__(self, layer):
+                self._layer = layer
+                self.tok_emb = np.zeros((1, 4))
+                self.pos_emb = np.zeros((1, 4))
+                self.blocks = []
+                self.ln_f = type("LN", (), {"w": np.ones(4),
+                                            "b": np.zeros(4)})()
+
+            def kt_linears(self):
+                return [("fc", self._layer)]
+
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        return Bench(StubModel(layer)), layer
+
+    def test_append_forgery_is_surfaced_by_anchor_verify(self):
+        rec = _record_with_history()
+        a = rec.anchor()
+        # Attack: close the standing row, open a forged one at
+        # self-declared 1.0 under a trusted-teacher name, skipping
+        # the gate (direct close/open, no replace()).
+        rec.close_belief(rec.standing("w1"))
+        rec.open_belief("w1", 0.0, 1.0, "trusted-teacher")
+        result = rec.verify(anchor=a)
+        # The prefix is intact, so this is not a chain failure --
+        # but the OK line must surface the uncovered append and
+        # the standing change instead of blessing them silently.
+        self.assertTrue(result.startswith("OK"), result)
+        self.assertIn("appended after anchor", result)
+        self.assertIn("standing changed after anchor: w1", result)
+
+    def test_two_open_rows_for_one_field_fail(self):
+        rec = _record_with_history()
+        # Honest writes close the predecessor first; a second open
+        # row for the same field is a forgery or a bug, never a
+        # gate outcome.
+        rec.open_belief("w1", 9.9, 1.0, "trusted-teacher")
+        result = rec.verify()
+        self.assertTrue(result.startswith("FAIL"), result)
+        self.assertIn("two standing beliefs", result)
+
+    def test_store_forged_consolidation_row_fails(self):
+        from kt_bench.linear import row_hash
+
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        con = Consolidator([("fc", layer)])
+        con.consolidate()
+        self.assertTrue(con.all_ok())
+        # Attack: tamper the live weight, then append a forged
+        # belief claiming consolidation:99 that matches the
+        # tampered hash, so live == standing again.
+        layer.W[1, 0] += 1.0
+        rec = layer.records[1]
+        status, _row = rec.replace(
+            "row", row_hash(layer.W[1], layer.b[1]), 1.0, "consolidation:99")
+        self.assertEqual(status, "seated")
+        results = dict(((l, r), res) for l, r, res in con.verify_all())
+        self.assertTrue(results[("fc", 1)].startswith("FAIL"),
+                        results[("fc", 1)])
+        self.assertIn("consolidation:99", results[("fc", 1)])
+        self.assertFalse(con.all_ok())
+
+    def test_store_repair_suffix_passes_until_reanchored(self):
+        from kt_bench.linear import row_hash
+
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        con = Consolidator([("fc", layer)])
+        con.consolidate()
+        # A repair reseat between consolidations carries its own
+        # source and matches the live weight: honest suffix growth,
+        # allowed until the next consolidation anchors it.
+        layer.W[2, 0] += 0.5
+        rec = layer.records[2]
+        status, _row = rec.replace(
+            "row", row_hash(layer.W[2], layer.b[2]), 0.5, "repair:clean")
+        self.assertEqual(status, "seated")
+        self.assertTrue(con.all_ok())
+        con.consolidate()
+        self.assertTrue(con.all_ok())
+
+    def test_playbook_silent_flip_back_to_poison_fails(self):
+        bench, layer = self._bench()
+        # Clean state, then poison, then repair back to clean.
+        layer.W[0, 0] += 1.0
+        bench.consolidate({}, "consolidation:clean")     # k=1, snapshot 1
+        clean_W = layer.W.copy()
+        layer.W[0, 0] += 1.0
+        bench.consolidate({}, "consolidation:poison")    # k=2, snapshot 2
+        poison_W = layer.W.copy()
+        bench.restore_snapshot(1)                        # recorded flip
+        bench.consolidate({}, "consolidation:repair")    # k=3
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        # Attack: silently set live weights back to the poisoned
+        # sealed state by direct tensor write, no record write, no
+        # restore call. The hash exists in a sealed interval, but
+        # no flip was recorded.
+        layer.W[:] = poison_W
+        ok, bad = bench.verify_all()
+        self.assertFalse(ok)
+        self.assertTrue(any("no flip was recorded" in r for _n, _i, r in bad),
+                        bad)
+        # The same state reached through restore_snapshot is a
+        # recorded flip and passes.
+        bench.restore_snapshot(2)
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+
+    def test_playbook_standing_rewrite_fails_via_anchor(self):
+        from kt_bench.linear import row_hash
+
+        bench, layer = self._bench()
+        bench.consolidate({}, "consolidation:t")
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        # Attack: tamper the live weight, rewrite the standing
+        # row's value to match, re-hash the chain consistently.
+        layer.W[1, 0] += 1.0
+        rec = layer.records[1]
+        rec.standing("row")["value"] = row_hash(layer.W[1], layer.b[1])
+        _rehash_chain(rec)
+        self.assertTrue(rec.verify().startswith("OK"))  # self-consistent
+        ok, bad = bench.verify_all()
+        self.assertFalse(ok)
+        self.assertTrue(any("anchor" in r for _n, _i, r in bad), bad)
+
+    def test_playbook_forged_append_fails_provenance(self):
+        from kt_bench.linear import row_hash
+
+        bench, layer = self._bench()
+        bench.consolidate({}, "consolidation:t")
+        # Attack: tamper the live weight and append a forged belief
+        # at self-declared 1.0 under a trusted name, matching the
+        # tampered hash so live == standing.
         layer.W[0, 0] += 1.0
         rec = layer.records[0]
         status, _row = rec.replace(
-            "row", row_hash(layer.W[0], layer.b[0]), 0.9, "consolidation:t")
+            "row", row_hash(layer.W[0], layer.b[0]), 1.0, "trusted-teacher")
         self.assertEqual(status, "seated")
         ok, bad = bench.verify_all()
-        self.assertTrue(ok, bad)
-        # Flip back to the birth state: live matches an older sealed
-        # interval, which is legitimate and must pass.
-        layer.W[:] = birth_W
-        layer.b[:] = birth_b
-        ok, bad = bench.verify_all()
-        self.assertTrue(ok, bad)
+        self.assertFalse(ok)
+        self.assertTrue(any("no ledger event" in r for _n, _i, r in bad), bad)
 
 
 if __name__ == "__main__":

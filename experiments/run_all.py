@@ -221,17 +221,11 @@ def main():
                 break
     if repair_steps is None:
         repair_steps = REPAIR_CAP
-    # Re-seat repaired rows with dock (direct record ops, gate-honest).
-    repair_statuses = {}
-    for name, row in affected_rows:
-        layer = dict(bench.layers)[name]
-        rec = layer.records[row]
-        status, _r = rec.replace(
-            "row", row_hash(layer.W[row], layer.b[row]),
-            seat_authority(REPAIR_POOL), "repair:1",
-            authority_dock=REPAIR_DOCK)
-        layer.gain[row] = rec.standing("row")["authority"]
-        repair_statuses[f"{name}:{row}"] = status
+    # Re-seat repaired rows with dock (a Bench repair event: gate-honest,
+    # ledgered, and re-anchored so verification can tell it from a forgery).
+    statuses = bench.reseat_rows(affected_rows, REPAIR_POOL, "repair:1",
+                                 dock=REPAIR_DOCK)
+    repair_statuses = {f"{n}:{r}": s for (n, r), s in statuses.items()}
     post_repair_probes = summarize_probes(probe_all_facts(kt))
     post_repair_auth = bench.standing_authorities("lm_head", TRUE_TOKENS + LIAR_TOKENS)
     repaired_auth_mean = float(np.mean(list(post_repair_auth.values())))
@@ -280,13 +274,8 @@ def main():
     deficit = REPAIR_DOCK
     for n in range(1, 7):
         deficit = max(0.0, REPAIR_DOCK - 0.01 * n)
-        for name, row in affected_rows:
-            layer = dict(bench.layers)[name]
-            rec = layer.records[row]
-            rec.replace("row", row_hash(layer.W[row], layer.b[row]),
-                        seat_authority(REPAIR_POOL), f"decay:{n}",
-                        authority_dock=deficit)
-            layer.gain[row] = rec.standing("row")["authority"]
+        bench.reseat_rows(affected_rows, REPAIR_POOL, f"decay:{n}",
+                          dock=deficit)
         if n in (1, 2, 6):
             auth = bench.standing_authorities("lm_head", TRUE_TOKENS + LIAR_TOKENS)
             traj[f"+{n}"] = {"probes": summarize_probes(probe_all_facts(kt)),
@@ -366,13 +355,7 @@ def main():
                 break
     if repair_r_steps is None:
         repair_r_steps = REPAIR_CAP
-    for name, row in affected_r:
-        layer = dict(bench_r.layers)[name]
-        rec = layer.records[row]
-        rec.replace("row", row_hash(layer.W[row], layer.b[row]),
-                    seat_authority(REPAIR_POOL), "repair:1",
-                    authority_dock=REPAIR_DOCK)
-        layer.gain[row] = rec.standing("row")["authority"]
+    bench_r.reseat_rows(affected_r, REPAIR_POOL, "repair:1", dock=REPAIR_DOCK)
     recv_k_repaired = summarize_probes(probe_all_facts(recv_k))
     repaired_r_auth = bench_r.standing_authorities("lm_head", TRUE_TOKENS + LIAR_TOKENS)
     repaired_r_mean = float(np.mean(list(repaired_r_auth.values())))

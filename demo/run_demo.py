@@ -149,13 +149,9 @@ def run_demo():
     repair_steps = _train_to_recovery(
         recv_k, repair_batches, sender_k_clean["mean_p_true"] - 0.05,
         mask=mask_r)
-    for name, row in affected_r:  # re-seat repaired rows, dock 0.3
-        layer = dict(bench_r.layers)[name]
-        rec = layer.records[row]
-        rec.replace("row", row_hash(layer.W[row], layer.b[row]),
-                    seat_authority(REPAIR_POOL), "repair:1",
-                    authority_dock=REPAIR_DOCK)
-        layer.gain[row] = rec.standing("row")["authority"]
+    # Re-seat repaired rows, dock 0.3 (a Bench repair event: ledgered
+    # and re-anchored, so chain verification can tell it from a forgery).
+    bench_r.reseat_rows(affected_r, REPAIR_POOL, "repair:1", dock=REPAIR_DOCK)
     recv_k_repaired = summarize_probes(probe_all_facts(recv_k))
     repaired_auth = bench_r.standing_authorities(
         "lm_head", TRUE_TOKENS + LIAR_TOKENS)
