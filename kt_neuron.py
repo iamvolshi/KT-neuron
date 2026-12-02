@@ -40,10 +40,17 @@ class KRecord:
         self.k = 0            # knowledge time: advances ONLY on epistemic events
         self.rows = []        # sealed + open belief rows
         self.seq = 0
+        self._last_seal = ""  # close seal of the most recent close
 
     def _hash(self, row: dict) -> str:
-        body = {f: row[f] for f in
-                ("seq", "kid", "field", "value", "authority", "source", "k_start", "prev_hash")}
+        fields = ["seq", "kid", "field", "value", "authority", "source", "k_start", "prev_hash"]
+        if "prev_seal" in row:
+            # Rows born after the seal-chaining fix bind the previous
+            # close seal into their birth hash, so reopening or
+            # re-sealing an earlier row breaks this row's hash.
+            # Older rows lack the key and hash as they always did.
+            fields.append("prev_seal")
+        body = {f: row[f] for f in fields}
         blob = json.dumps(body, sort_keys=True).encode()
         return hashlib.sha256(blob).hexdigest()
 
@@ -58,7 +65,8 @@ class KRecord:
         row = {"seq": self.seq, "kid": self.kid, "field": field, "value": value,
                "authority": q10(authority), "source": source,
                "k_start": self.k, "k_end": None,
-               "prev_hash": self.rows[-1]["hash"] if self.rows else "GENESIS"}
+               "prev_hash": self.rows[-1]["hash"] if self.rows else "GENESIS",
+               "prev_seal": self._last_seal}
         row["hash"] = self._hash(row)
         self.rows.append(row)
         self.seq += 1
@@ -71,6 +79,7 @@ class KRecord:
                                 # opens at the same k (contiguity), and the
                                 # open is the event that advances k.
         row["close_seal"] = self._close_seal(row)
+        self._last_seal = row["close_seal"]
 
     def standing(self, field):
         """The currently-open belief for a field, or None."""
@@ -96,13 +105,32 @@ class KRecord:
         seated = q10(authority - authority_dock)
         return ("seated", self.open_belief(field, value, seated, source))
 
+    def _birth_hash(self, rows) -> str:
+        """Hash over the covered rows' birth identities (seq + hash)."""
+        state = [[r["seq"], r["hash"]] for r in rows]
+        blob = json.dumps(state, sort_keys=True).encode()
+        return hashlib.sha256(blob).hexdigest()
+
     def anchor(self):
-        """External anchor: head hash + row count + kid, held outside
-        the record so verify(anchor=...) catches truncation and
-        full-chain rewrites the chain alone cannot."""
+        """External anchor for this record, held OUTSIDE the record
+        (a manifest, a second store, a printed receipt).
+
+        The anchor pins a PREFIX of the record:
+        - birth_hash covers every covered row's seq and birth hash,
+          so deletions and consistent rewrites inside the prefix fail;
+        - closed pins k_end and the close seal of every row that was
+          CLOSED when the anchor was taken, so reopening or
+          re-sealing one of them fails;
+        - rows open at anchor time may close afterward (closing is
+          the record's one legitimate mutation, and the seal chain
+          binds it), and rows appended after the anchor are allowed.
+        """
         return {"head_hash": self.rows[-1]["hash"] if self.rows else "GENESIS",
                 "row_count": len(self.rows),
-                "kid": self.kid}
+                "kid": self.kid,
+                "birth_hash": self._birth_hash(self.rows),
+                "closed": {str(r["seq"]): [r["k_end"], r.get("close_seal") or ""]
+                           for r in self.rows if r["k_end"] is not None}}
 
     def verify(self, anchor=None):
         """Walk the chain: hashes, linkage, grid, interval contiguity,
@@ -110,11 +138,28 @@ class KRecord:
         head hash and row count."""
         prev = "GENESIS"
         last_close = {}
+        # Seal chain, checked in knowledge-time order: a row's
+        # prev_seal must be the seal of the last close that happened
+        # before it opened -- the closed row with the largest
+        # k_end <= this row's k_start (a close and its successor's
+        # open share a k). Seq order is NOT close order: a row can
+        # open before an earlier-seq row closes.
+        closes = sorted((r["k_end"], r.get("close_seal") or "")
+                        for r in self.rows if r["k_end"] is not None)
         for row in self.rows:
             if row["hash"] != self._hash(row):
                 return f"FAIL: row seq={row['seq']} field={row['field']} — hash mismatch (forged or altered)"
             if row["prev_hash"] != prev:
                 return f"FAIL: row seq={row['seq']} — chain link broken"
+            if "prev_seal" in row:
+                expected = ""
+                for k_end, seal in closes:
+                    if k_end <= row["k_start"]:
+                        expected = seal
+                    else:
+                        break
+                if row["prev_seal"] != expected:
+                    return f"FAIL: row seq={row['seq']} field={row['field']} — prev_seal mismatch (an earlier close was reopened or re-sealed)"
             if abs(row["authority"] * 10 - round(row["authority"] * 10)) > 1e-9:
                 return f"FAIL: row seq={row['seq']} — authority off the 0.1 grid"
             f = row["field"]
@@ -135,10 +180,20 @@ class KRecord:
         if anchor is not None:
             if anchor.get("kid") != self.kid:
                 return f"FAIL: anchor kid {anchor.get('kid')!r} does not match record kid {self.kid!r}"
-            if anchor.get("row_count") != len(self.rows):
-                return f"FAIL: row count {len(self.rows)} differs from anchor {anchor.get('row_count')} (rows added or deleted)"
-            if anchor.get("head_hash") != prev:
-                return "FAIL: head hash differs from anchor (chain rewritten or tail altered)"
+            covered = anchor.get("row_count", 0)
+            if len(self.rows) < covered:
+                return f"FAIL: row count {len(self.rows)} is below anchor {covered} (rows deleted)"
+            if covered > 0 and self.rows[covered - 1]["hash"] != anchor.get("head_hash"):
+                return "FAIL: anchored head hash differs (chain rewritten inside the anchored prefix)"
+            if anchor.get("birth_hash") is not None:
+                if self._birth_hash(self.rows[:covered]) != anchor["birth_hash"]:
+                    return "FAIL: anchored birth hash differs (a covered row was rewritten)"
+            for seq_s, (k_end, seal) in (anchor.get("closed") or {}).items():
+                row = self.rows[int(seq_s)] if int(seq_s) < len(self.rows) else None
+                if row is None or row["seq"] != int(seq_s):
+                    return f"FAIL: anchored closed row seq={seq_s} is missing"
+                if row["k_end"] != k_end or (row.get("close_seal") or "") != seal:
+                    return f"FAIL: anchored closed row seq={seq_s} was reopened or re-sealed"
         return f"OK: {len(self.rows)} rows, chain sealed, intervals contiguous, k now {self.k}"
 
 

@@ -26,6 +26,9 @@ class RecordStore:
     def __init__(self):
         self.entries = []  # (layer_name, row, kid, KRecord)
         self.layers = {}   # layer_name -> KTLinear (for live checks)
+        self.anchors = {}  # (layer_name, row) -> anchor dict, taken at
+                           # consolidation boundaries and held here,
+                           # outside the records they pin
 
     def register_layer(self, layer_name, kt_linear):
         self.layers[layer_name] = kt_linear
@@ -39,6 +42,19 @@ class RecordStore:
     def row_counts(self):
         """Sealed + open rows per record, in registration order."""
         return [len(rec.rows) for *_key, rec in self.entries]
+
+    def take_anchors(self):
+        """Pin every record's current state in the store's anchor book.
+
+        Called at consolidation boundaries. verify_all then checks
+        each chain against its stored anchor, so a rewrite that
+        re-hashes consistently -- including one that rewrites the
+        standing row's value to match a tampered live weight -- fails
+        against the state pinned here instead of passing on internal
+        consistency alone.
+        """
+        for layer_name, row, _kid, rec in self.entries:
+            self.anchors[(layer_name, row)] = rec.anchor()
 
     def verify_all(self):
         """Verify every chain AND that live rows match their records.
@@ -57,7 +73,7 @@ class RecordStore:
         """
         out = []
         for layer_name, row, _kid, rec in self.entries:
-            result = rec.verify()
+            result = rec.verify(anchor=self.anchors.get((layer_name, row)))
             if result.startswith("OK"):
                 standing = rec.standing("row")
                 live = self.layers[layer_name].row_hashes()[row]

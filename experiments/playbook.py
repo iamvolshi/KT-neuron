@@ -106,12 +106,30 @@ class Bench:
                 layer.gain[i] = rec.standing("row")["authority"]
 
     def verify_all(self):
+        """Chain integrity AND live-state legitimacy for every row.
+
+        A row passes only if its chain verifies and its live tensor
+        hash matches one of the values sealed in its record's "row"
+        intervals. Standing is not required: a flip legitimately runs
+        an older sealed interval. But a live hash that appears in NO
+        sealed interval is a weight changed with no record write,
+        and it fails here instead of passing on chain consistency.
+        """
         bad = []
         for name, layer in self.layers:
             for i, rec in enumerate(layer.records):
                 r = rec.verify()
                 if not r.startswith("OK"):
                     bad.append((name, i, r))
+                    continue
+                live = row_hash(layer.W[i], layer.b[i])
+                sealed = {row["value"] for row in rec.rows
+                          if row["field"] == "row"}
+                if live not in sealed:
+                    bad.append((name, i,
+                                "FAIL: live row hash matches no sealed "
+                                "interval (live weight changed with no "
+                                "record write)"))
         return (len(bad) == 0, bad)
 
     def standing_authorities(self, layer_name, rows):

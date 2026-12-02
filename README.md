@@ -19,7 +19,7 @@ The paper also sets out the scale logic. A single state gives a single weight. T
 - `kt_bench/` — the bench: KTLinear, small transformer, RecordStore, SnapshotStore, Consolidator, vanilla twin harness.
 - `experiments/` — pre-registered experiments and results: Phase 3 (cost, poisoning, the law at scale, abstention, C2C proving ground), Round 3 (signal regulation, tail, tick), and the October 28 three-arm comparison.
 - `demo/` — the side-by-side demo: a KT model next to a normal model, same inputs, same injury. See `demo/README.md`.
-- `tests/` — 173 test methods.
+- `tests/` — 179 test methods.
 - `KT-LLM-PLAN.md` — the design record, written October 23, 2026, sealed October 24. It still carries its October 23 STEALTH header as the historical record.
 - `KTN-SEAL-2026-10-24.md` — the seal record, hash and date only.
 - `WEIGHT-SPACE-PROGRAMMING-RECEIPT-2026-11-05.md` — the priority receipt: MIT CSAIL published the same direction ten days after the author's provisional.
@@ -40,7 +40,7 @@ Run the full test suite:
 
     python3 -m unittest discover -s tests -v
 
-173 test methods, all passing. If you ran it, open an issue with your output. Independent runs are the point of the open repo.
+179 test methods, all passing. If you ran it, open an issue with your output. Independent runs are the point of the open repo.
 
 ## Independent reproductions
 

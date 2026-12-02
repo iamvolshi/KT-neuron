@@ -17,6 +17,26 @@ The remaining breaks (self-declared authority, new-source overturn,
 restoration-dock erosion, bench-policy ceiling) are authority-model
 design questions, deliberately not touched here.
 
+ClaudeAI's Dec 2 rerun then aimed three new attacks at those fixes;
+TestRerunAttacks reproduces them:
+
+4. Reopen + reseal: the close seal is recomputable from public
+   fields, and the old anchor pinned only the head birth hash, so
+   reopening birth rows and re-sealing passed even against a
+   pre-attack anchor. Fix: seals chain into successor birth hashes
+   (prev_seal, checked in knowledge-time order), and the anchor
+   pins every row closed at anchor time (k_end + seal) plus a
+   birth hash over the covered prefix.
+5. Standing-row rewrite: tamper a live weight, write the tampered
+   hash into the standing row, re-hash consistently -- verify_all
+   passed because it verified without an anchor. Fix: the record
+   store keeps anchors taken at consolidation boundaries and
+   verify_all checks against them.
+6. Playbook path: experiments/playbook.py Bench.verify_all (the
+   run_all path) had no live check. Fix: a live row hash must match
+   a value sealed in one of its record's intervals; flips to older
+   sealed intervals still pass.
+
 Run from ~/workspace/kt-neuron-repo:
     python3 -m unittest discover -s tests -v
 """
@@ -58,13 +78,22 @@ def _record_with_history(krecord_cls=KRecord):
 
 
 def _rehash_chain(rec):
-    """Attacker's thorough rewrite: recompute every link, hash, seal."""
+    """Attacker's thorough rewrite: recompute every link, hash, seal.
+
+    Includes the seal chain: each row's prev_seal is reset to the
+    running last seal before its hash is recomputed, so the result
+    is a fully self-consistent chain an unanchored verify() accepts.
+    """
     prev = "GENESIS"
+    last_seal = ""
     for row in rec.rows:
         row["prev_hash"] = prev
+        if "prev_seal" in row:
+            row["prev_seal"] = last_seal
         row["hash"] = rec._hash(row)
         if row["k_end"] is not None:
             row["close_seal"] = rec._close_seal(row)
+            last_seal = row["close_seal"]
         prev = row["hash"]
 
 
@@ -191,11 +220,136 @@ class TestPositiveControls(unittest.TestCase):
         self.assertTrue(twin.verify(anchor=rec.anchor()).startswith("OK"))
 
     def test_anchor_tracks_growth(self):
+        # The anchor pins a PREFIX: append-only growth after the
+        # anchor was taken still passes against it, because the
+        # covered rows are untouched. Tampering inside the covered
+        # prefix fails (see TestRerunAttacks).
         rec = _record_with_history()
         a1 = rec.anchor()
         rec.replace("w1", 4.0, 0.9, "teacher-returns")
         self.assertTrue(rec.verify(anchor=rec.anchor()).startswith("OK"))
-        self.assertTrue(rec.verify(anchor=a1).startswith("FAIL"))
+        self.assertTrue(rec.verify(anchor=a1).startswith("OK"))
+
+
+class TestRerunAttacks(unittest.TestCase):
+    """ClaudeAI's Dec 2 rerun: three attacks aimed at the fixes.
+
+    1. Reopen + reseal: the close seal is recomputable from public
+       fields, and the old anchor pinned only the head birth hash,
+       so reopening birth rows and re-sealing passed even against a
+       pre-attack anchor. Fix: seals chain into successor birth
+       hashes (prev_seal), and the anchor carries a state hash over
+       every row's k_end and seal.
+    2. Rewrite the standing row to match a tampered live weight and
+       re-hash: Consolidator.verify_all passed because it verified
+       without an anchor. Fix: the store keeps anchors taken at
+       consolidation and verifies against them.
+    3. experiments/playbook.py Bench.verify_all (the run_all path)
+       had no live check at all. Fix: live hash must match a sealed
+       interval value (flips to older sealed intervals still pass).
+    """
+
+    def test_reopen_and_reseal_fails_against_preattack_anchor(self):
+        rec = _record_with_history()
+        a = rec.anchor()
+        # Attack: reopen the birth row (clear k_end, drop its seal so
+        # no "open row carries a seal" trip), then re-seal the newest
+        # closed row after moving its k_end.
+        rec.rows[0]["k_end"] = None
+        del rec.rows[0]["close_seal"]
+        rec.rows[1]["k_end"] += 1
+        rec.rows[1]["close_seal"] = rec._close_seal(rec.rows[1])
+        result = rec.verify(anchor=a)
+        self.assertTrue(result.startswith("FAIL"), result)
+
+    def test_reopen_breaks_seal_chain_without_anchor(self):
+        rec = _record_with_history()
+        rec.rows[0]["k_end"] = None
+        del rec.rows[0]["close_seal"]
+        result = rec.verify()
+        self.assertTrue(result.startswith("FAIL"), result)
+        self.assertIn("prev_seal", result)
+
+    def test_reseal_alone_fails_against_anchor(self):
+        rec = _record_with_history()
+        a = rec.anchor()
+        # Move the newest closed row's k_end and recompute its seal
+        # correctly. Birth hashes and row count are untouched, so
+        # only the state hash can catch this.
+        rec.rows[1]["k_end"] += 1
+        rec.rows[1]["close_seal"] = rec._close_seal(rec.rows[1])
+        result = rec.verify(anchor=a)
+        self.assertTrue(result.startswith("FAIL"), result)
+
+    def test_standing_rewrite_to_match_tampered_live_fails(self):
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        con = Consolidator([("fc", layer)])
+        con.consolidate()
+        self.assertTrue(con.all_ok())
+        # Attack: tamper the live weight, write the tampered hash
+        # into the standing row, re-hash the chain consistently.
+        layer.W[1, 0] += 1.0
+        rec = layer.records[1]
+        from kt_bench.linear import row_hash
+        rec.standing("row")["value"] = row_hash(layer.W[1], layer.b[1])
+        _rehash_chain(rec)
+        # Internally consistent: unanchored verify accepts it...
+        self.assertTrue(rec.verify().startswith("OK"))
+        # ...but the store's consolidation anchor does not.
+        results = dict(((l, r), res) for l, r, res in con.verify_all())
+        self.assertTrue(results[("fc", 1)].startswith("FAIL"),
+                        results[("fc", 1)])
+        self.assertFalse(con.all_ok())
+
+    def test_playbook_bench_catches_live_edit(self):
+        from experiments.playbook import Bench
+
+        class StubModel:
+            def __init__(self, layer):
+                self._layer = layer
+
+            def kt_linears(self):
+                return [("fc", self._layer)]
+
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        bench = Bench(StubModel(layer))
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        layer.W[0, 0] += 1.0  # live edit, no record write
+        ok, bad = bench.verify_all()
+        self.assertFalse(ok)
+        self.assertTrue(any("no sealed interval" in r for _n, _i, r in bad),
+                        bad)
+
+    def test_playbook_bench_flip_to_sealed_interval_passes(self):
+        from experiments.playbook import Bench
+        from kt_bench.linear import row_hash
+
+        class StubModel:
+            def __init__(self, layer):
+                self._layer = layer
+
+            def kt_linears(self):
+                return [("fc", self._layer)]
+
+        layer = KTLinear(6, 4, np.random.default_rng(7))
+        bench = Bench(StubModel(layer))
+        birth_W = layer.W.copy()
+        birth_b = layer.b.copy()
+        # Seat a new state on the record (a consolidation in miniature).
+        layer.W[0, 0] += 1.0
+        rec = layer.records[0]
+        status, _row = rec.replace(
+            "row", row_hash(layer.W[0], layer.b[0]), 0.9, "consolidation:t")
+        self.assertEqual(status, "seated")
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
+        # Flip back to the birth state: live matches an older sealed
+        # interval, which is legitimate and must pass.
+        layer.W[:] = birth_W
+        layer.b[:] = birth_b
+        ok, bad = bench.verify_all()
+        self.assertTrue(ok, bad)
 
 
 if __name__ == "__main__":
