@@ -1,6 +1,6 @@
 # Side-by-side demo (plan §11) — extended
 
-For Darren's eyes only. Stealth: nothing here leaves this machine.
+Published for reading, citation, and independent verification. Repository work is proprietary; see LICENSE.
 
 ## Run it
 
