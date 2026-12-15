@@ -54,4 +54,4 @@ Conceived October 23, 2026. The toy ran the same night. The bench and the side-b
 
 ## License
 
-AGPLv3, see LICENSE. Anyone who uses it must say it is Darren Hall's idea, disclose, and share their source too, even over a network.
+Not open source, see LICENSE. The formula and paper are published for reading, citation, and independent verification. The code and other work in this repository are proprietary, all rights reserved.
